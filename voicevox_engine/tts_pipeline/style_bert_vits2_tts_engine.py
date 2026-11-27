@@ -70,12 +70,17 @@ class StyleBertVITS2TTSEngine(TTSEngine):
     def __init__(
         self,
         aivm_manager: AivmManager,
+        *,
         use_gpu: bool = False,
+        cpu_num_threads: int | None = None,
         load_all_models: bool = False,
         bert_model_cache_dir: Path | None = None,
     ) -> None:
         self.aivm_manager = aivm_manager
         self.use_gpu = use_gpu
+        # CPU 推論時に ONNX Runtime が 1 つの演算に使うスレッド数 (None または 0 の場合は ONNX Runtime の既定値)
+        ## 1 台の PC でほかの重いソフトウェアと同時に動かす場合などに、音声合成が CPU のコアを使い切らないよう制限できる
+        self.cpu_num_threads = cpu_num_threads
         self.load_all_models = load_all_models
 
         # BERT モデルのキャッシュディレクトリ
@@ -246,6 +251,7 @@ class StyleBertVITS2TTSEngine(TTSEngine):
             language=Languages.JP,
             pretrained_model_name_or_path=self.BERT_MODEL_REPOSITORY,
             onnx_providers=self.onnx_providers,
+            cpu_num_threads=self.cpu_num_threads,
             cache_dir=str(self._bert_model_cache_dir),
             revision=self.BERT_MODEL_REVISION,
         )
@@ -361,6 +367,8 @@ class StyleBertVITS2TTSEngine(TTSEngine):
             style_vec_path=style_vectors,
             # ONNX 推論で利用する ExecutionProvider を指定
             onnx_providers=self.onnx_providers,
+            # CPU 推論時に 1 つの演算に使うスレッド数を指定
+            cpu_num_threads=self.cpu_num_threads,
         )  # fmt: skip
         start_time = time.time()
         logger.info(f"Loading {aivm_info.manifest.name} ({aivm_model_uuid}) ...")

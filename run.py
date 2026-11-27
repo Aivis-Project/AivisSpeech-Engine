@@ -206,6 +206,7 @@ class _CLIArgs:
     port: int | None
     use_gpu: bool | None
     load_all_models: bool
+    cpu_num_threads: int | None
     output_log_utf8: bool
     cors_policy_mode: CorsPolicyMode | None
     allow_origins: list[str] | None
@@ -221,7 +222,6 @@ class _CLIArgs:
     enable_mock: bool = True  # 常にモック版 VOICEVOX CORE を利用する
     enable_cancellable_synthesis: bool = False  # 常に False
     init_processes: int = 2  # 常に 2
-    cpu_num_threads: int | None = 4  # 常に 4
 
 
 _cli_args_adapter = TypeAdapter(_CLIArgs)
@@ -295,15 +295,16 @@ def read_cli_arguments(envs: Envs) -> _CLIArgs:
     # 引数へcpu_num_threadsの指定がなければ、環境変数をロールします。
     # 環境変数にもない場合は、Noneのままとします。
     # VV_CPU_NUM_THREADSが空文字列でなく数値でもない場合、エラー終了します。
-    # parser.add_argument(
-    #     "--cpu_num_threads",
-    #     type=int,
-    #     default=envs.cpu_num_threads,
-    #     help=(
-    #         "音声合成を行うスレッド数です。指定しない場合、代わりに環境変数 VV_CPU_NUM_THREADS の値が使われます。"
-    #         "VV_CPU_NUM_THREADS が空文字列でなく数値でもない場合はエラー終了します。"
-    #     ),
-    # )
+    # AivisSpeech Engine では、CPU 推論時に ONNX Runtime が 1 つの演算に使うスレッド数として利用する
+    parser.add_argument(
+        "--cpu_num_threads",
+        type=int,
+        default=envs.cpu_num_threads or None,
+        help=(
+            "音声合成を行うスレッド数です。指定しない場合、代わりに環境変数 VV_CPU_NUM_THREADS の値が使われます。"
+            "VV_CPU_NUM_THREADS が空文字列でなく数値でもない場合はエラー終了します。"
+        ),
+    )
 
     parser.add_argument(
         "--output_log_utf8",
@@ -457,7 +458,12 @@ def main() -> None:
         # AivisSpeech Engine 独自の StyleBertVITS2TTSEngine を通常の TTSEngine の代わりに利用
         tts_engines = TTSEngineManager()
         tts_engines.register_engine(
-            StyleBertVITS2TTSEngine(aivm_manager, use_gpu, args.load_all_models),
+            StyleBertVITS2TTSEngine(
+                aivm_manager,
+                use_gpu=use_gpu,
+                cpu_num_threads=args.cpu_num_threads,
+                load_all_models=args.load_all_models,
+            ),
             MOCK_CORE_VERSION,
         )
 

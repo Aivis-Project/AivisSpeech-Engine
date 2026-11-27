@@ -161,7 +161,7 @@ def _build_app_params(
         # BERT モデルのキャッシュディレクトリは実データディレクトリのものをそのまま利用する
         ## BERT モデルは ~650MB あり tmp_path にリダイレクトすると毎回ダウンロードが走るため、
         ## 読み取り専用で破壊リスクのない実キャッシュを許容する
-        StyleBertVITS2TTSEngine(aivm_manager, False, False),
+        StyleBertVITS2TTSEngine(aivm_manager, use_gpu=False, load_all_models=False),
         MOCK_CORE_VERSION,
     )
     song_engines = make_song_engines_from_cores(core_manager)
