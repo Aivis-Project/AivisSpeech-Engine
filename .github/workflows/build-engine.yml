@@ -158,7 +158,7 @@ jobs:
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
           allowUpdates: true
-          generateReleaseNotes: true
+          generateReleaseNotes: ${{ github.event.inputs.prerelease == 'false' }}
           omitBodyDuringUpdate: true
           prerelease: ${{ github.event.inputs.prerelease }}
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -238,6 +238,70 @@ jobs:
         run: |
           git tag -f ${{ needs.config.outputs.version }}
           git push -f --tag
+
+      - name: <Deploy> Prepend release notes from update_infos.json
+        if: ${{ github.event.inputs.prerelease == 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.config.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import tempfile
+
+          version = os.environ["RELEASE_VERSION"]
+          repo = os.environ["REPO"]
+
+          with open("resources/engine_manifest_assets/update_infos.json", encoding="utf-8") as f:
+              infos = json.load(f)
+          entry = next((item for item in infos if item.get("version") == version), None)
+          if not entry or not entry.get("descriptions"):
+              print(f"No release notes entry found for {version}; skipping.")
+              raise SystemExit(0)
+
+          descriptions = entry["descriptions"]
+          current_body = subprocess.check_output(
+              ["gh", "release", "view", version, "--repo", repo, "--json", "body", "--jq", ".body"],
+              text=True,
+          ).strip()
+          if descriptions[0] in current_body:
+              print(f"Release notes for {version} already applied; skipping.")
+              raise SystemExit(0)
+
+          if not current_body:
+              generated = json.loads(
+                  subprocess.check_output(
+                      ["gh", "api", f"repos/{repo}/releases/generate-notes", "-f", f"tag_name={version}"],
+                      text=True,
+                  )
+              )
+              current_body = generated.get("body", "").strip()
+
+          bullets = "\n".join(f"* {line}" for line in descriptions)
+          marker = "## What's Changed"
+          if marker in current_body:
+              idx = current_body.index(marker)
+              before = current_body[:idx]
+              after = current_body[idx + len(marker):].lstrip("\r\n")
+              new_body = f"{before}{marker}\n{bullets}\n{after}\n"
+          elif current_body:
+              new_body = f"{marker}\n{bullets}\n\n{current_body}\n"
+          else:
+              new_body = f"{marker}\n{bullets}\n"
+
+          with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
+              tf.write(new_body)
+              notes_path = tf.name
+          try:
+              subprocess.check_call(
+                  ["gh", "release", "edit", version, "--repo", repo, "--notes-file", notes_path]
+              )
+          finally:
+              os.unlink(notes_path)
+          PY
 
   run-release-test-workflow:
     if: needs.config.outputs.version != ''
