@@ -34,7 +34,7 @@ dependencies = [
   # aivmlib は AIVMX ファイルのメタデータ読み取りに必要
   "aivmlib>=1.2.1,<2.0.0",
   # AivisSpeech-Engine にはカスタマイズされた Style-Bert-VITS2 が必要
-  "style-bert-vits2 @ git+https://github.com/tsukumijima/Style-Bert-VITS2@0979237ede1eee97e8a92b0a0221e263f8616d8f",
+  "style-bert-vits2 @ git+https://github.com/tsukumijima/Style-Bert-VITS2@51ac2d1292a46bea75f37b5f9b22ed089ff46cb4",
   # OS に応じて適切な ONNX Runtime プラグインをインストール
   ## onnxruntime (CPU): onnxruntime-directml / onnxruntime-gpu 非対応の環境すべて
   ## macOS x64 のみ、Intel Mac に対応する最終バージョンである onnxruntime==1.23.2 に固定
