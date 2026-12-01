@@ -1,9 +1,14 @@
 """ユーザーエージェント文字列を生成する utility"""
 
+import json
 import logging
 import os
 import platform
-from typing import Annotated, Literal, cast
+import plistlib
+import re
+import struct
+from pathlib import Path
+from typing import Annotated, Final, Literal, cast
 from urllib.parse import quote
 
 import GPUtil
@@ -13,6 +18,31 @@ from pydantic import BaseModel, Field
 
 from voicevox_engine import __version__
 from voicevox_engine.logging import logger
+from voicevox_engine.utility.path_utility import engine_root
+
+# CI 環境の判定に利用する代表的な環境変数名
+_CI_ENVIRONMENT_VARIABLES: tuple[str, ...] = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "BUILDKITE",
+    "TF_BUILD",
+    "TRAVIS",
+    "BITBUCKET_BUILD_NUMBER",
+    "CODEBUILD_BUILD_ID",
+)
+# ASAR ヘッダー・package.json 読み取り時の上限バイト数
+_MAX_ASAR_HEADER_BYTES = 16 * 1024 * 1024
+_MAX_PACKAGE_JSON_BYTES = 1 * 1024 * 1024
+# バージョン文字列の最大長 (AivisHub 側のカラム上限に合わせる)
+_MAX_VERSION_LENGTH = 255
+
+# RFC 9110 の tchar (製品トークンに許可される文字) のみを許可する正規表現
+_VALID_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$"
+)
 
 
 class AivisSpeechRuntimeEnvironment(BaseModel):
@@ -20,6 +50,20 @@ class AivisSpeechRuntimeEnvironment(BaseModel):
     AivisSpeech Engine の実行環境情報。
     """
 
+    engine_version: Annotated[
+        str,
+        Field(description="AivisSpeech Engine のバージョン"),
+    ] = __version__
+    editor_version: Annotated[
+        str | None,
+        Field(
+            description="起動元の AivisSpeech エディタのバージョン (エンジン単体で起動した場合は null)"
+        ),
+    ] = None
+    is_ci: Annotated[
+        bool,
+        Field(description="CI 環境で実行されているかどうか"),
+    ] = False
     os_name: Annotated[str, Field(description="OS 名")]
     os_version: Annotated[str, Field(description="OS バージョン")]
     distribution: Annotated[
@@ -53,6 +97,202 @@ class AivisSpeechRuntimeEnvironment(BaseModel):
 
 # RuntimeEnvironment は inference_type ごとに計測され、プロセス終了までキャッシュされる
 __runtime_environment_cache: dict[str, AivisSpeechRuntimeEnvironment] = {}
+
+
+def detect_editor_version(engine_root_dir: Path | None = None) -> str | None:
+    """
+    起動元の AivisSpeech エディタのバージョンを取得する。
+    AivisSpeech エディタ内の app.asar から package.json のバージョンを直接読み取るほか、フォールバックとして
+    macOS では Info.plist を参照し、また開発環境などのエディタ同梱の AivisSpeech Engine ではない環境では
+    環境変数 `AIVISSPEECH_EDITOR_VERSION` を参照する。
+
+    Args:
+        engine_root_dir (Path | None): エンジンのルートディレクトリ (未指定時は engine_root() を使用)
+
+    Returns
+    -------
+        str | None: 検出された AivisSpeech エディタのバージョン (エンジン単体で起動した場合は None)
+    """
+
+    def sanitize_version_string(raw_version: object) -> str | None:
+        """
+        取得したバージョン文字列を正規化し、空でなく形式が有効な文字列のみを返す。
+
+        Args:
+            raw_version (object): 検証対象のバージョン値
+
+        Returns
+        -------
+            str | None: 正規化済みのバージョン文字列 (無効な場合は None)
+        """
+
+        if not isinstance(raw_version, str):
+            return None
+        normalized = raw_version.strip()
+        if (
+            normalized == ""
+            or len(normalized) > _MAX_VERSION_LENGTH
+            or _VALID_VERSION_PATTERN.match(normalized) is None
+        ):
+            return None
+        return normalized
+
+    def read_editor_version_from_asar(asar_path: Path) -> str | None:
+        """
+        Electron の app.asar アーカイブから AivisSpeech の package.json バージョンを読み取る。
+
+        Args:
+            asar_path (Path): app.asar ファイルのパス
+
+        Returns
+        -------
+            str | None: 読み取った AivisSpeech エディタのバージョン (取得失敗時は None)
+        """
+
+        try:
+            if not asar_path.is_file():
+                return None
+            with asar_path.open("rb") as file:
+                prefix = file.read(16)
+                if len(prefix) < 16:
+                    return None
+                # ASAR 先頭 16 バイトの構成: 外側 Pickle のサイズ (4 バイト、固定値 4) / ヘッダー全体のサイズ (4 バイト) / 内側 Pickle のサイズ (4 バイト) / ヘッダー JSON のバイト長 (4 バイト)
+                outer_pickle_size, header_size, inner_pickle_size, json_size = (
+                    struct.unpack("<IIII", prefix)
+                )
+                if (
+                    outer_pickle_size != 4
+                    or header_size < 8
+                    or inner_pickle_size != header_size - 4
+                    or json_size == 0
+                    or json_size > _MAX_ASAR_HEADER_BYTES
+                    or json_size > inner_pickle_size - 4
+                ):
+                    return None
+                header_raw = file.read(json_size)
+                if len(header_raw) < json_size:
+                    return None
+                header = json.loads(header_raw.decode("utf-8"))
+                files = header.get("files") if isinstance(header, dict) else None
+                pkg_entry = (
+                    files.get("package.json") if isinstance(files, dict) else None
+                )
+                if not isinstance(pkg_entry, dict):
+                    return None
+                offset_raw = pkg_entry.get("offset")
+                size_raw = pkg_entry.get("size")
+                if offset_raw is None or size_raw is None:
+                    return None
+                offset = int(offset_raw)
+                size = int(size_raw)
+                if offset < 0 or size <= 0 or size > _MAX_PACKAGE_JSON_BYTES:
+                    return None
+                file.seek(8 + header_size + offset)
+                pkg_raw = file.read(size)
+                if len(pkg_raw) < size:
+                    return None
+                pkg_json = json.loads(pkg_raw.decode("utf-8"))
+                if not isinstance(pkg_json, dict):
+                    return None
+                pkg_name = pkg_json.get("name")
+                if not isinstance(pkg_name, str) or pkg_name.lower() != "aivisspeech":
+                    return None
+                return sanitize_version_string(pkg_json.get("version"))
+        except Exception as ex:
+            logger.debug(
+                f"Failed to read editor version from ASAR ({asar_path}):", exc_info=ex
+            )
+            return None
+
+    def read_editor_version_from_info_plist(plist_path: Path) -> str | None:
+        """
+        macOS アプリバンドルの Info.plist から CFBundleShortVersionString を読み取る。
+
+        Args:
+            plist_path (Path): Info.plist ファイルのパス
+
+        Returns
+        -------
+            str | None: 読み取った AivisSpeech エディタのバージョン (取得失敗時は None)
+        """
+
+        try:
+            if not plist_path.is_file():
+                return None
+            with plist_path.open("rb") as file:
+                plist_data = plistlib.load(file)
+            if not isinstance(plist_data, dict):
+                return None
+            bundle_name = plist_data.get("CFBundleName")
+            bundle_id = plist_data.get("CFBundleIdentifier")
+            is_aivisspeech_bundle = (
+                isinstance(bundle_name, str) and bundle_name.lower() == "aivisspeech"
+            ) or (
+                isinstance(bundle_id, str)
+                and bundle_id.lower() == "com.aivis-project.aivisspeech"
+            )
+            if not is_aivisspeech_bundle:
+                return None
+            return sanitize_version_string(plist_data.get("CFBundleShortVersionString"))
+        except Exception as ex:
+            logger.debug(
+                f"Failed to read editor version from Info.plist ({plist_path}):",
+                exc_info=ex,
+            )
+            return None
+
+    try:
+        root_dir = engine_root_dir if engine_root_dir is not None else engine_root()
+
+        # Windows / Linux 向け: <AppDir>/AivisSpeech(.exe) + <AppDir>/AivisSpeech-Engine/run(.exe)
+        parent_dir = root_dir.parent
+        if (parent_dir / "AivisSpeech.exe").is_file() or (
+            parent_dir / "AivisSpeech"
+        ).is_file():
+            asar_version = read_editor_version_from_asar(
+                parent_dir / "resources" / "app.asar"
+            )
+            if asar_version is not None:
+                return asar_version
+
+        # macOS 向け: AivisSpeech.app/Contents/Resources/AivisSpeech-Engine/run
+        contents_dir = root_dir.parent.parent
+        if (contents_dir / "MacOS" / "AivisSpeech").is_file():
+            asar_version = read_editor_version_from_asar(
+                contents_dir / "Resources" / "app.asar"
+            )
+            if asar_version is not None:
+                return asar_version
+            plist_version = read_editor_version_from_info_plist(
+                contents_dir / "Info.plist"
+            )
+            if plist_version is not None:
+                return plist_version
+
+        # 開発環境など、エディタ同梱の AivisSpeech Engine ではない環境向けのフォールバック
+        return sanitize_version_string(os.environ.get("AIVISSPEECH_EDITOR_VERSION"))
+    except Exception as ex:
+        logger.warning("Failed to detect bundled editor version:", exc_info=ex)
+        return None
+
+
+def is_ci_environment() -> bool:
+    """
+    代表的な CI 環境変数の有無から、CI 環境で実行されているかを判定する。
+
+    Returns
+    -------
+        bool: CI 環境であれば True、通常環境であれば False
+    """
+
+    for env_name in _CI_ENVIRONMENT_VARIABLES:
+        value = os.environ.get(env_name)
+        if value is None:
+            continue
+        normalized = value.strip().lower()
+        if normalized != "" and normalized not in ("0", "false"):
+            return True
+    return False
 
 
 def collect_runtime_environment(
@@ -199,6 +439,8 @@ def collect_runtime_environment(
         gpu_names = get_gpu_names()
         total_gb, available_gb = get_memory_info()
         is_docker_env = is_docker()
+        editor_version = detect_editor_version()
+        is_ci_env = is_ci_environment()
 
         # Mac では GPU 情報が取得できないため CPU 名を代替として設定する
         if platform.system() == "Darwin" and (
@@ -207,6 +449,9 @@ def collect_runtime_environment(
             gpu_names = [cpu_name]
 
         runtime_environment = AivisSpeechRuntimeEnvironment(
+            engine_version=__version__,
+            editor_version=editor_version,
+            is_ci=is_ci_env,
             os_name=os_name,
             os_version=os_version,
             distribution=distribution,
@@ -225,6 +470,9 @@ def collect_runtime_environment(
         logger.error("Failed to collect runtime environment information:", exc_info=ex)
         total_gb, available_gb = get_memory_info()
         fallback_environment = AivisSpeechRuntimeEnvironment(
+            engine_version=__version__,
+            editor_version=detect_editor_version(),
+            is_ci=is_ci_environment(),
             os_name="Unknown",
             os_version="Unknown",
             distribution=None,
@@ -289,6 +537,11 @@ def generate_user_agent(inference_type: Literal["CPU", "GPU"] = "CPU") -> str:
             mem_info = "Unknown"
 
         docker_flag = " Docker;" if runtime_environment.is_docker is True else ""
+        editor_suffix = (
+            f" AivisSpeech/{runtime_environment.editor_version}"
+            if runtime_environment.editor_version
+            else ""
+        )
 
         user_agent = (
             f"AivisSpeech-Engine/{__version__} "
@@ -298,6 +551,7 @@ def generate_user_agent(inference_type: Literal["CPU", "GPU"] = "CPU") -> str:
             f"GPU/{gpu_info}; "
             f"Memory/{mem_info}; "
             f"Inference/{runtime_environment.inference_type})"
+            f"{editor_suffix}"
         )
 
         # RFC 7231 に準拠した User-Agent 文字列にするため、問題のある文字のみを URL エンコードする

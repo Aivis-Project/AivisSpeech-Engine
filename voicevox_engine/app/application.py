@@ -1,5 +1,7 @@
 """ASGI application の生成"""
 
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -54,6 +56,7 @@ def generate_app(
     cors_policy_mode: CorsPolicyMode = CorsPolicyMode.localapps,
     allow_origin: list[str] | None = None,
     disable_mutable_api: bool = False,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     """ASGI 'application' 仕様に準拠した AivisSpeech Engine アプリケーションインスタンスを生成する。"""
     if character_info_dir is None:
@@ -63,11 +66,19 @@ def generate_app(
         disable_mutable_api
     )
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        """アプリケーションのシャットダウン時に終了処理コールバックを実行する。"""
+        yield
+        if on_shutdown is not None:
+            on_shutdown()
+
     app = FastAPI(
         title=engine_manifest.name,
         description=f"{engine_manifest.brand_name} の音声合成エンジンです。",
         version=__version__,
         separate_input_output_schemas=False,  # Pydantic V1 のときのスキーマに合わせるため
+        lifespan=lifespan if on_shutdown is not None else None,
     )
     app = configure_middlewares(app, cors_policy_mode, allow_origin)
     app = configure_global_exception_handlers(app)

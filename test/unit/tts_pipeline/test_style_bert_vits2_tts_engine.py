@@ -91,6 +91,8 @@ class _StyleBertVITS2TTSEngineForTest(StyleBertVITS2TTSEngine):
     def __init__(self, recording_tts_model: _RecordingTTSModel) -> None:
         self.aivm_manager = cast(AivmManager, _StaticAivmManager())
         object.__setattr__(self, "_inference_lock", threading.Lock())
+        self._synthesis_count = 0
+        object.__setattr__(self, "_synthesis_count_lock", threading.Lock())
         self.recording_tts_model = recording_tts_model
 
     def load_model(self, aivm_model_uuid: str) -> Any:
@@ -491,3 +493,27 @@ def test_init_unlinks_symlinked_bert_repo_cache_without_touching_target(
     assert shared_target_file.read_bytes() == b"shared-target"
     assert load_count == 2
 
+
+def test_synthesize_wave_increments_synthesis_count() -> None:
+    """音声合成が完了した回数だけ get_synthesis_count() が増加し、空文字では増加しないことを確認する。"""
+
+    recording_tts_model = _RecordingTTSModel()
+    engine = _generate_style_bert_vits2_tts_engine(recording_tts_model)
+    assert engine.get_synthesis_count() == 0
+
+    engine.synthesize_wave(
+        _generate_audio_query(kana="テスト"),
+        StyleId(0),
+        enable_interrogative_upspeak=True,
+    )
+    assert engine.get_synthesis_count() == 1
+
+    # 空文字列で無音のみを返す場合はカウントを増やさない
+    empty_query = _generate_audio_query(kana="")
+    empty_query.accent_phrases = []
+    engine.synthesize_wave(
+        empty_query,
+        StyleId(0),
+        enable_interrogative_upspeak=True,
+    )
+    assert engine.get_synthesis_count() == 1

@@ -29,9 +29,11 @@ import argparse
 import gc
 import multiprocessing
 import os
+import socket
 import sys
 import traceback
 import warnings
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from io import TextIOWrapper
 from pathlib import Path
@@ -55,7 +57,10 @@ from voicevox_engine.setting.setting_manager import USER_SETTING_PATH, SettingHa
 from voicevox_engine.tts_pipeline.song_engine import make_song_engines_from_cores
 from voicevox_engine.tts_pipeline.tts_engine import TTSEngineManager
 from voicevox_engine.user_dict.user_dict_manager import UserDictionary
-from voicevox_engine.utility.aivishub_client import AivisHubClient
+from voicevox_engine.utility.aivishub_client import (
+    AivisHubClient,
+    AivisSpeechEventSession,
+)
 from voicevox_engine.utility.core_version_utility import MOCK_CORE_VERSION
 from voicevox_engine.utility.path_utility import (
     engine_manifest_path,
@@ -417,9 +422,13 @@ def main() -> None:
         inference_type="GPU" if use_gpu is True else "CPU"
     )
 
-    # AivisHub API クライアントを初期化
+    # AivisHub API クライアントとイベントセッションを初期化
     ## except ブロックからも参照されるため、try の外で生成する
     aivishub_client = AivisHubClient()
+    event_session = AivisSpeechEventSession(
+        aivishub_client=aivishub_client,
+        runtime_environment=runtime_environment,
+    )
 
     try:
         # Sentry によるエラートラッキングを開始 (production 環境のみ有効)
@@ -457,13 +466,14 @@ def main() -> None:
 
         # AivisSpeech Engine 独自の StyleBertVITS2TTSEngine を通常の TTSEngine の代わりに利用
         tts_engines = TTSEngineManager()
+        style_bert_vits2_tts_engine = StyleBertVITS2TTSEngine(
+            aivm_manager,
+            use_gpu=use_gpu,
+            cpu_num_threads=args.cpu_num_threads,
+            load_all_models=args.load_all_models,
+        )
         tts_engines.register_engine(
-            StyleBertVITS2TTSEngine(
-                aivm_manager,
-                use_gpu=use_gpu,
-                cpu_num_threads=args.cpu_num_threads,
-                load_all_models=args.load_all_models,
-            ),
+            style_bert_vits2_tts_engine,
             MOCK_CORE_VERSION,
         )
 
@@ -570,30 +580,68 @@ def main() -> None:
             cors_policy_mode,
             allow_origin,
             disable_mutable_api=disable_mutable_api,
+            on_shutdown=lambda: event_session.send_shutdown(
+                style_bert_vits2_tts_engine.get_synthesis_count
+            ),
         )
 
         # 起動処理にのみに要したメモリを明示的に解放
         gc.collect()
 
-        # エンジンが正常に起動したことを AivisHub へ通知する
-        # イベント送信時にいかなるエラーが発生してもエラーはメソッド内で吸収されるため、起動処理には影響を与えない
-        if runtime_environment is not None:
-            aivishub_client.send_event(
-                event_type="Startup",
-                runtime_environment=runtime_environment,
+        class _CustomUvicornServer(uvicorn.Server):
+            """ソケット待ち受け開始を確認した直後に on_started に指定されたコールバックを呼ぶ Uvicorn サーバー。"""
+
+            def __init__(
+                self,
+                config: uvicorn.Config,
+                on_started: Callable[[], None],
+            ) -> None:
+                super().__init__(config)
+                self._on_started = on_started
+
+            async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+                await super().startup(sockets=sockets)
+                if self.started:
+                    self._on_started()
+
+        def _on_server_started() -> None:
+            """ソケット待ち受け開始直後にバックグラウンドで Startup 送信と Heartbeat を開始する。"""
+            # イベントループを同期 HTTP 通信で停止させないよう、別スレッドで Startup に続けて Heartbeat を送信する
+            # イベント送信時にいかなるエラーが発生してもメソッド内で吸収されるため、起動処理はそのまま継続する
+            event_session.start_in_background(
+                style_bert_vits2_tts_engine.get_synthesis_count
             )
 
         # AivisSpeech Engine サーバーを起動
         # NOTE: デフォルトは ASGI に準拠した HTTP/1.1 サーバー
-        uvicorn.run(app, host=host, port=port, log_config=LOGGING_CONFIG)
+        try:
+            config = uvicorn.Config(
+                app, host=host, port=port, log_config=LOGGING_CONFIG
+            )
+            server = _CustomUvicornServer(config, on_started=_on_server_started)
+            try:
+                server.run()
+            except KeyboardInterrupt:
+                pass
+            if not server.started:
+                # uvicorn.main.STARTUP_FAILURE と同じ終了コードで終了
+                UVICORN_STARTUP_FAILURE = 3
+                sys.exit(UVICORN_STARTUP_FAILURE)
+        finally:
+            event_session.stop_heartbeat()
+
+    except SystemExit as ex:
+        # ポート競合などで Uvicorn が待ち受け開始前に non-zero code で終了した場合、StartupFailed を送信して終了コードをそのまま返す
+        event_session.stop_heartbeat()
+        if ex.code not in (None, 0) and not event_session.has_started:
+            event_session.send_startup_failed(traceback.format_exc())
+        raise
 
     except Exception as ex:
         # 起動時にエラーが発生した場合、スタックトレースを取得した上で起動失敗イベントを AivisHub へ通知する
-        aivishub_client.send_event(
-            event_type="StartupFailed",
-            runtime_environment=runtime_environment,
-            stack_trace=traceback.format_exc(),
-        )
+        event_session.stop_heartbeat()
+        if not event_session.has_started:
+            event_session.send_startup_failed(traceback.format_exc())
         logger.error("Unexpected error occurred during engine startup:", exc_info=ex)
         raise
 

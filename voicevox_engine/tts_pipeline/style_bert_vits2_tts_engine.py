@@ -102,6 +102,9 @@ class StyleBertVITS2TTSEngine(TTSEngine):
 
         # ONNX Runtime の推論処理を排他制御するためのロック
         self._inference_lock: Final[threading.Lock] = threading.Lock()
+        # このプロセス起動後の累計音声合成回数と排他ロック
+        self._synthesis_count: int = 0
+        self._synthesis_count_lock: Final[threading.Lock] = threading.Lock()
 
         # ONNX Runtime での推論に利用するデバイスを選択
         ## デフォルト: CPU 推論 (CPUExecutionProvider)
@@ -881,6 +884,7 @@ class StyleBertVITS2TTSEngine(TTSEngine):
             logger.info(f"  Post-Silence: {query.postPhonemeLength:.2f}")
 
             # テキストが空文字列ではなく、given_phone_list / given_tone_list が空でない場合のみ音声合成を実行
+            did_infer = False
             if text != "" and len(given_phone_list) > 0 and len(given_tone_list) > 0:
                 start_time = time.time()
                 raw_sample_rate, raw_wave = model.infer(
@@ -898,6 +902,7 @@ class StyleBertVITS2TTSEngine(TTSEngine):
                     # line_split=True だと音素やアクセントの指定ができない
                     line_split=False,
                 )
+                did_infer = True
                 logger.info(f"Inference done. Elapsed time: {time.time() - start_time:.2f} sec.")  # fmt: skip
 
             # 空文字列が入力された場合、0.5 秒の無音波形を後続の処理に渡す
@@ -928,7 +933,22 @@ class StyleBertVITS2TTSEngine(TTSEngine):
 
         # 生成した音声の音量調整/サンプルレート変更/ステレオ化を行ってから返す
         wave = raw_wave_to_output_wave(query, raw_wave, raw_sample_rate)
+        if did_infer:
+            with self._synthesis_count_lock:
+                self._synthesis_count += 1
         return wave
+
+    def get_synthesis_count(self) -> int:
+        """
+        このプロセス起動後に完了した音声合成の累計回数を返す。
+
+        Returns
+        -------
+            int: 累計音声合成回数
+        """
+
+        with self._synthesis_count_lock:
+            return self._synthesis_count
 
     def initialize_synthesis(self, style_id: StyleId, skip_reinit: bool) -> None:
         """指定されたスタイル ID に関する合成機能を初期化する。既に初期化されていた場合は引数に応じて再初期化する。"""
