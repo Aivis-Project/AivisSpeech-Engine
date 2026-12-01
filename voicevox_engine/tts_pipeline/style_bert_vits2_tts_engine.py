@@ -49,7 +49,7 @@ from ..tts_pipeline.tts_engine import (
     TTSEngine,
     to_flatten_moras,
 )
-from ..utility.path_utility import get_save_dir
+from ..utility.path_utility import ensure_directory_exists, get_save_dir
 
 
 class StyleBertVITS2TTSEngine(TTSEngine):
@@ -84,11 +84,16 @@ class StyleBertVITS2TTSEngine(TTSEngine):
         self.load_all_models = load_all_models
 
         # BERT モデルのキャッシュディレクトリ
-        self._bert_model_cache_dir = (
+        ## Windows の MSIX パッケージ経由で起動された場合、%APPDATA% 配下の新規ディレクトリは LocalCache\Roaming 側へ仮想リダイレクトされることがある
+        ## 仮想パスのまま渡すと、huggingface_hub が作成した相対シンボリックリンクを transformers 5 系の try_to_load_from_cache() が辿れず vocab_file=None で起動に失敗する
+        ## 事前にディレクトリを作成した上で resolve() し、ダウンロード側とキャッシュ参照側で実パスを統一する
+        raw_bert_model_cache_dir = (
             bert_model_cache_dir
             if bert_model_cache_dir is not None
             else get_save_dir() / "BertModelCaches"
-        )
+        ).expanduser()
+        ensure_directory_exists(raw_bert_model_cache_dir, create_parents=True)
+        self._bert_model_cache_dir = raw_bert_model_cache_dir.resolve()
 
         # ロード済みモデルのキャッシュ
         self.tts_models: dict[str, TTSModel] = {}
@@ -273,10 +278,29 @@ class StyleBertVITS2TTSEngine(TTSEngine):
 
     def _reset_bert_model_cache(self) -> None:
         """BERT モデルのキャッシュディレクトリを削除し、再ダウンロードが可能な状態に戻す。"""
-        if self._bert_model_cache_dir.exists() is True:
+        # 共有キャッシュへのシンボリックリンクや同居する tsqyomi のキャッシュを残すため、この BERT リポジトリのキャッシュディレクトリだけを削除する
+        bert_model_repo_cache_dir = (
+            self._bert_model_cache_dir
+            / f"models--{self.BERT_MODEL_REPOSITORY.replace('/', '--')}"
+        )
+        # リポジトリ名のパス自体がシンボリックリンクや通常ファイルの場合は、リンク先へ触れずそのエントリだけを削除する
+        if (
+            bert_model_repo_cache_dir.is_symlink() is True
+            or bert_model_repo_cache_dir.is_file() is True
+        ):
             try:
-                shutil.rmtree(self._bert_model_cache_dir)
-                logger.info(f"BERT model cache cleared. ({self._bert_model_cache_dir})")
+                bert_model_repo_cache_dir.unlink()
+                logger.info(f"BERT model cache cleared. ({bert_model_repo_cache_dir})")
+            except OSError as ex:
+                logger.error(
+                    "Failed to clear BERT model cache.",
+                    exc_info=ex,
+                )
+                raise ex
+        elif bert_model_repo_cache_dir.exists() is True:
+            try:
+                shutil.rmtree(bert_model_repo_cache_dir)
+                logger.info(f"BERT model cache cleared. ({bert_model_repo_cache_dir})")
             except OSError as ex:
                 logger.error(
                     "Failed to clear BERT model cache.",

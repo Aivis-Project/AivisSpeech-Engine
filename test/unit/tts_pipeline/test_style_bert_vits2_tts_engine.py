@@ -2,6 +2,7 @@
 
 import threading
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -15,7 +16,9 @@ from aivmlib.schemas.aivm_manifest import (
     ModelFormat,
 )
 from numpy.typing import NDArray
+from pyopenjtalk import tsqyomi
 from style_bert_vits2.constants import DEFAULT_SDP_RATIO, DEFAULT_STYLE_WEIGHT
+from style_bert_vits2.nlp import onnx_bert_models
 
 from voicevox_engine.aivm_manager import AivmManager
 from voicevox_engine.metas.metas import StyleId
@@ -311,3 +314,180 @@ def test_synthesize_wave_converts_pitch_scale(
     )
 
     assert infer_kwargs["pitch_scale"] == pytest.approx(expected_pitch_scale)
+
+
+def test_init_creates_and_resolves_bert_model_cache_dir_before_loading(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """キャッシュディレクトリを先に作成してから実パスへ解決し、BERT と tsqyomi のロード処理へ渡すことを確認する。"""
+
+    virtual_cache_dir = tmp_path / "virtual" / "BertModelCaches"
+    redirected_cache_dir = (tmp_path / "local_cache" / "BertModelCaches").resolve()
+    original_resolve = Path.resolve
+
+    # Windows の MSIX 環境と同様に、ディレクトリ作成前は仮想パスのまま返し、作成後だけリダイレクト先の実パスを返す
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self == virtual_cache_dir:
+            if self.is_dir() is True:
+                return redirected_cache_dir
+            return virtual_cache_dir
+        return original_resolve(self, strict=strict)
+
+    recorded_model_cache_dirs: list[str] = []
+    recorded_tokenizer_cache_dirs: list[str] = []
+    recorded_tsqyomi_cache_dirs: list[Path] = []
+
+    def fake_load_model(**kwargs: Any) -> None:
+        recorded_model_cache_dirs.append(kwargs["cache_dir"])
+
+    def fake_load_tokenizer(**kwargs: Any) -> None:
+        recorded_tokenizer_cache_dirs.append(kwargs["cache_dir"])
+
+    def fake_load_tsqyomi(**kwargs: Any) -> None:
+        recorded_tsqyomi_cache_dirs.append(kwargs["cache_dir"])
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    monkeypatch.setattr(onnx_bert_models, "load_model", fake_load_model)
+    monkeypatch.setattr(onnx_bert_models, "load_tokenizer", fake_load_tokenizer)
+    monkeypatch.setattr(tsqyomi, "load_model", fake_load_tsqyomi)
+
+    engine = StyleBertVITS2TTSEngine(
+        aivm_manager=cast(AivmManager, _StaticAivmManager()),
+        use_gpu=False,
+        load_all_models=False,
+        bert_model_cache_dir=virtual_cache_dir,
+    )
+
+    assert virtual_cache_dir.is_dir() is True
+    assert engine._bert_model_cache_dir == redirected_cache_dir
+    assert recorded_model_cache_dirs == [str(redirected_cache_dir)]
+    assert recorded_tokenizer_cache_dirs == [str(redirected_cache_dir)]
+    assert recorded_tsqyomi_cache_dirs == [redirected_cache_dir]
+
+
+def test_init_keeps_resolved_bert_model_cache_dir_after_cache_reset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """キャッシュ削除時に BERT リポジトリのキャッシュだけを削除し、同居キャッシュを残したまま解決済み実パスで再ロードすることを確認する。"""
+
+    virtual_cache_dir = tmp_path / "virtual" / "BertModelCaches"
+    redirected_cache_dir = (tmp_path / "local_cache" / "BertModelCaches").resolve()
+    bert_repo_cache_dir = (
+        redirected_cache_dir
+        / f"models--{StyleBertVITS2TTSEngine.BERT_MODEL_REPOSITORY.replace('/', '--')}"
+    )
+    bert_repo_cache_dir.mkdir(parents=True, exist_ok=True)
+    stale_cache_file = bert_repo_cache_dir / "broken.onnx"
+    stale_cache_file.write_bytes(b"corrupted")
+
+    shared_other_model_file = (
+        redirected_cache_dir / "models--other--shared-repo" / "weights.bin"
+    )
+    shared_other_model_file.parent.mkdir(parents=True, exist_ok=True)
+    shared_other_model_file.write_bytes(b"keep-shared")
+
+    tsqyomi_cache_file = (
+        redirected_cache_dir / "models--tsukumijima--tsqyomi-models" / "model.onnx"
+    )
+    tsqyomi_cache_file.parent.mkdir(parents=True, exist_ok=True)
+    tsqyomi_cache_file.write_bytes(b"keep-tsqyomi")
+
+    original_resolve = Path.resolve
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self == virtual_cache_dir and self.is_dir() is True:
+            return redirected_cache_dir
+        return original_resolve(self, strict=strict)
+
+    recorded_model_cache_dirs: list[str] = []
+    recorded_tokenizer_cache_dirs: list[str] = []
+
+    def fake_load_model(**kwargs: Any) -> None:
+        recorded_model_cache_dirs.append(kwargs["cache_dir"])
+        if len(recorded_model_cache_dirs) == 1:
+            raise OSError("Consistency check failed")
+
+    def fake_load_tokenizer(**kwargs: Any) -> None:
+        recorded_tokenizer_cache_dirs.append(kwargs["cache_dir"])
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    monkeypatch.setattr(onnx_bert_models, "load_model", fake_load_model)
+    monkeypatch.setattr(onnx_bert_models, "load_tokenizer", fake_load_tokenizer)
+    monkeypatch.setattr(tsqyomi, "load_model", lambda **kwargs: None)
+
+    StyleBertVITS2TTSEngine(
+        aivm_manager=cast(AivmManager, _StaticAivmManager()),
+        use_gpu=False,
+        load_all_models=False,
+        bert_model_cache_dir=virtual_cache_dir,
+    )
+
+    assert stale_cache_file.exists() is False
+    assert bert_repo_cache_dir.exists() is False
+    assert shared_other_model_file.read_bytes() == b"keep-shared"
+    assert tsqyomi_cache_file.read_bytes() == b"keep-tsqyomi"
+    assert recorded_model_cache_dirs == [
+        str(redirected_cache_dir),
+        str(redirected_cache_dir),
+    ]
+    assert recorded_tokenizer_cache_dirs == [str(redirected_cache_dir)]
+
+
+def test_init_unlinks_symlinked_bert_repo_cache_without_touching_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BERT リポジトリのキャッシュパス自体がシンボリックリンクの場合、リンク先へ触れずリンクだけを削除して再ロードすることを確認する。"""
+
+    cache_dir = (tmp_path / "BertModelCaches").resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    bert_repo_cache_dir = (
+        cache_dir
+        / f"models--{StyleBertVITS2TTSEngine.BERT_MODEL_REPOSITORY.replace('/', '--')}"
+    )
+    shared_target_file = tmp_path / "shared_target" / "weights.onnx"
+    shared_target_file.parent.mkdir(parents=True, exist_ok=True)
+    shared_target_file.write_bytes(b"shared-target")
+
+    original_is_symlink = Path.is_symlink
+    original_unlink = Path.unlink
+    unlinked_paths: list[Path] = []
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == bert_repo_cache_dir:
+            return True
+        return original_is_symlink(self)
+
+    def fake_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == bert_repo_cache_dir:
+            unlinked_paths.append(self)
+            return
+        original_unlink(self, missing_ok=missing_ok)
+
+    load_count = 0
+
+    def fake_load_model(**kwargs: Any) -> None:
+        nonlocal load_count
+        load_count += 1
+        if load_count == 1:
+            raise OSError("Consistency check failed")
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+    monkeypatch.setattr(onnx_bert_models, "load_model", fake_load_model)
+    monkeypatch.setattr(onnx_bert_models, "load_tokenizer", lambda **kwargs: None)
+    monkeypatch.setattr(tsqyomi, "load_model", lambda **kwargs: None)
+
+    StyleBertVITS2TTSEngine(
+        aivm_manager=cast(AivmManager, _StaticAivmManager()),
+        use_gpu=False,
+        load_all_models=False,
+        bert_model_cache_dir=cache_dir,
+    )
+
+    assert unlinked_paths == [bert_repo_cache_dir]
+    assert shared_target_file.read_bytes() == b"shared-target"
+    assert load_count == 2
+
