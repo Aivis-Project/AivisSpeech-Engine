@@ -63,6 +63,26 @@ def _generate_hint(exception: BaseException) -> Hint:
             {},
         ),
         (
+            {
+                "message": (
+                    "Exception in callback _ProactorBasePipeTransport._call_connection_lost()\n"
+                    "handle: <Handle _ProactorBasePipeTransport._call_connection_lost()>"
+                ),
+                **_generate_exception_event(
+                    "OSError",
+                    "[WinError 10022] 잘못된 인수를 입력했습니다",
+                ),
+            },
+            {},
+        ),
+        (
+            _generate_exception_event(
+                "RemoteProtocolError",
+                "Server disconnected without sending a response.",
+            ),
+            {},
+        ),
+        (
             _generate_exception_event(
                 "OSError",
                 "[Errno 48] error while attempting to bind on address "
@@ -527,6 +547,13 @@ def test_filter_sentry_event_drops_known_unrecoverable_errors(
             _generate_exception_event(
                 "RuntimeError",
                 "The browser zoom level was changed in the control room",
+            ),
+            {},
+        ),
+        (
+            _generate_exception_event(
+                "OSError",
+                "[WinError 10022] 無効な引数が指定されました。",
             ),
             {},
         ),

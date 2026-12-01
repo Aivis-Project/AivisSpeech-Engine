@@ -130,6 +130,10 @@ _EXTERNAL_DOWNLOAD_OR_PROXY_ERROR_PATTERNS = (
     re.compile(r"\bReadError\b[\s\S]*_ssl\.c", re.IGNORECASE),
     re.compile(r"\bHTTPStatusError\b[\s\S]*api\.aivis-project\.com.+/download"),
     re.compile(r"\bRemoteProtocolError\b[\s\S]*peer closed connection", re.IGNORECASE),
+    re.compile(
+        r"\bRemoteProtocolError\b[\s\S]*Server disconnected without sending a response",
+        re.IGNORECASE,
+    ),
     re.compile(r"ConnectionResetError\(10054"),
     re.compile(r"Proxy Authentication Required", re.IGNORECASE),
     re.compile(r"Max retries exceeded with url", re.IGNORECASE),
@@ -282,7 +286,7 @@ def _append_text(texts: list[str], value: Any) -> None:
 
 def _is_client_disconnect_error(exception_type: str, exception_text: str) -> bool:
     """
-    クライアント側の切断で発生する接続リセットかどうかを判定する。
+    クライアント側の切断で発生する接続リセットやソケット解放エラーかどうかを判定する。
 
     Args:
         exception_type (str): 例外型名
@@ -293,8 +297,17 @@ def _is_client_disconnect_error(exception_type: str, exception_text: str) -> boo
         bool: クライアント切断として破棄する場合は True
     """
 
+    # Windows の ProactorEventLoop では、クライアント切断後のソケット解放時にロケール依存のメッセージを伴う [WinError 10022] が大量発生することがある
+    ## 他の OSError を巻き込まないよう、asyncio 側のコールバック名と組み合わせて判定する
+    is_proactor_connection_lost_error = (
+        "[WinError 10022]" in exception_text
+        and "_ProactorBasePipeTransport._call_connection_lost" in exception_text
+    )
+
     return (
-        exception_type == "ConnectionResetError" or "[WinError 10054]" in exception_text
+        exception_type == "ConnectionResetError"
+        or "[WinError 10054]" in exception_text
+        or is_proactor_connection_lost_error is True
     )
 
 
