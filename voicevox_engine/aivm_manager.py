@@ -5,6 +5,7 @@ import time
 from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import urlsplit
 
 import aivmlib
 import httpx2 as httpx
@@ -488,6 +489,47 @@ class AivmManager:
             AIVMX ファイルのダウンロード先 URL
         """
 
+        # 前後の空白や改行を除去し、空文字列・制御文字・不正な形式の URL を通信前に 422 として拒否する
+        raw_download_url = download_url
+        download_url = download_url.strip()
+        is_valid_download_url = download_url != ""
+        if is_valid_download_url is True:
+            for char in download_url:
+                if ord(char) < 0x20 or ord(char) == 0x7F:
+                    is_valid_download_url = False
+                    break
+        if is_valid_download_url is True:
+            try:
+                parsed_url = httpx.URL(download_url)
+                # IDNA ホスト名に空ラベルが含まれる場合、host プロパティ参照時に InvalidURL が送出されるため try 内で取得する
+                parsed_host = parsed_url.host
+                parsed_port = parsed_url.port
+                parsed_netloc = urlsplit(download_url).netloc
+            except (httpx.InvalidURL, ValueError):
+                is_valid_download_url = False
+            else:
+                has_netloc_whitespace = False
+                for char in parsed_netloc:
+                    if char.isspace() is True:
+                        has_netloc_whitespace = True
+                        break
+                if (
+                    parsed_url.scheme not in {"http", "https"}
+                    or parsed_host == ""
+                    or has_netloc_whitespace is True
+                    or (parsed_port is not None and not (1 <= parsed_port <= 65535))
+                ):
+                    is_valid_download_url = False
+
+        if is_valid_download_url is False:
+            # 入力不備はローカルでのデバッグ用に元の入力 URL 付きで警告ログへ記録する (WARNING レベルのため Sentry の ERROR 送信対象からは外れる)
+            logged_url = raw_download_url if download_url == "" else download_url
+            logger.warning(f"Invalid download URL: {logged_url!r}")
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid download URL: {logged_url}",
+            )
+
         # AivisHub の音声合成モデル詳細ページの URL が渡された場合、特別に AivisHub API を使い AIVMX ファイルをダウンロードする
         if download_url.startswith("https://hub.aivis-project.com/aivm-models/"):
             # URL から AIVM の UUID を抽出
@@ -496,7 +538,8 @@ class AivmManager:
                 download_url.lower(),
             )
             if not uuid_match:
-                logger.error(f"Invalid AivisHub URL: {download_url}")
+                # 入力不備はローカルでのデバッグ用に URL 付きで警告ログへ記録する (WARNING レベルのため Sentry の ERROR 送信対象からは外れる)
+                logger.warning(f"Invalid AivisHub URL: {download_url}")
                 raise HTTPException(
                     status_code=422,
                     detail=f"Invalid AivisHub URL: {download_url}",
