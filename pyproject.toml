@@ -21,7 +21,7 @@ dependencies = [
   "uvicorn>=0.34.0,<1.0.0",
   # 以下は AivisSpeech Engine 独自の依存関係
   "jaconv>=0.3.4,<1.0.0",
-  "httpx2>=2.13.1,<3.0.0",
+  "httpx2[socks]>=2.16.2,<3.0.0",
   "gputil>=1.4.0",
   "py-cpuinfo>=9.0.0",
   "sentry-sdk[fastapi]>=2.19.2,<3.0.0",

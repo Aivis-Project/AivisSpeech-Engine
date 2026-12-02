@@ -21,9 +21,9 @@ def remove_invalid_proxy_environment_variables() -> list[str]:
     """
     httpx が解析できないプロキシの環境変数を取り除き、取り除いた環境変数名のリストを返す。
 
-    httpx は環境変数のプロキシ設定をクライアントの生成時に解析するため、`ALL_PROXY=::1]` のような壊れた値や、
-    socksio が同梱されていない SOCKS プロキシの指定があると、AivisHub API や Hugging Face Hub へのリクエストのたびに
-    InvalidURL / ValueError / ImportError が発生し、エンジンが起動できなくなる。
+    httpx は環境変数のプロキシ設定をクライアントの生成時に解析するため、`ALL_PROXY=::1]` のような不正な URL や、
+    `socks4://` のように httpx が対応していないスキームが指定されていると、AivisHub API や Hugging Face Hub へのリクエストのたびに
+    InvalidURL / ValueError が発生し、エンジンが起動できなくなる。
     これらは HTTP 通信のエラーではなく利用者の環境設定の問題のため、起動時に 1 回だけ検証し、利用できない値はプロキシなしとして扱う。
 
     Returns

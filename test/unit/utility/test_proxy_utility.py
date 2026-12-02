@@ -33,8 +33,6 @@ def _clear_proxy_environment_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         # 実際の利用環境で起動失敗の原因になった値
         "::1]",
-        # socksio が同梱されていないため httpx が ImportError を送出する値
-        "socks5://127.0.0.1:1080",
         # httpx が対応していないスキーム
         "socks4://127.0.0.1:1080",
     ],
@@ -59,15 +57,25 @@ def test_remove_invalid_proxy_environment_variables_removes_unusable_value(
     httpx.Client().close()
 
 
+@pytest.mark.parametrize(
+    "all_proxy_value",
+    [
+        "[::1]:7890",
+        "socks5://127.0.0.1:1080",
+        "socks5h://127.0.0.1:1080",
+    ],
+)
 def test_remove_invalid_proxy_environment_variables_keeps_valid_values(
     monkeypatch: pytest.MonkeyPatch,
+    all_proxy_value: str,
 ) -> None:
-    """正しい値のプロキシの環境変数や角括弧付き IPv6 を含む NO_PROXY は取り除かれずクライアントを生成できる"""
+    """正しい値のプロキシの環境変数や SOCKS5 プロキシ、角括弧付き IPv6 を含む NO_PROXY は取り除かれずクライアントを生成できる"""
 
-    monkeypatch.setenv("ALL_PROXY", "[::1]:7890")
+    monkeypatch.setenv("ALL_PROXY", all_proxy_value)
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:8080")
     monkeypatch.setenv("NO_PROXY", "[::1],localhost,::1,192.168.0.0/16,.example.com")
 
     assert remove_invalid_proxy_environment_variables() == []
+    assert os.environ["ALL_PROXY"] == all_proxy_value
     assert os.environ["NO_PROXY"] == "[::1],localhost,::1,192.168.0.0/16,.example.com"
     httpx.Client().close()
