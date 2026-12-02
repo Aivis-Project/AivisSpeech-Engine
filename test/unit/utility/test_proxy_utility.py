@@ -59,34 +59,15 @@ def test_remove_invalid_proxy_environment_variables_removes_unusable_value(
     httpx.Client().close()
 
 
-def test_remove_invalid_proxy_environment_variables_removes_unusable_no_proxy_entries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """httpx が解析できない NO_PROXY の項目だけが取り除かれ、残りの項目とプロキシ設定は維持される"""
-
-    # 角括弧付きの IPv6 アドレスは一般的な書き方だが、httpx は解析できずクライアントの生成が失敗する
-    monkeypatch.setenv("NO_PROXY", "[::1],localhost,192.168.0.0/16,.example.com")
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
-
-    with pytest.raises(httpx.InvalidURL):
-        httpx.Client()
-
-    removed_names = remove_invalid_proxy_environment_variables()
-
-    assert "NO_PROXY" in removed_names
-    assert os.environ["NO_PROXY"] == "localhost,192.168.0.0/16,.example.com"
-    assert os.environ["HTTPS_PROXY"] == "http://proxy.example.com:8080"
-    httpx.Client().close()
-
-
 def test_remove_invalid_proxy_environment_variables_keeps_valid_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """正しい値のプロキシの環境変数は取り除かれない"""
+    """正しい値のプロキシの環境変数や角括弧付き IPv6 を含む NO_PROXY は取り除かれずクライアントを生成できる"""
 
     monkeypatch.setenv("ALL_PROXY", "[::1]:7890")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:8080")
-    monkeypatch.setenv("NO_PROXY", "localhost,::1,*.example.com")
+    monkeypatch.setenv("NO_PROXY", "[::1],localhost,::1,192.168.0.0/16,.example.com")
 
     assert remove_invalid_proxy_environment_variables() == []
-    assert os.environ["NO_PROXY"] == "localhost,::1,*.example.com"
+    assert os.environ["NO_PROXY"] == "[::1],localhost,::1,192.168.0.0/16,.example.com"
+    httpx.Client().close()
