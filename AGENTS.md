@@ -140,3 +140,15 @@ README.md の「開発方針」節に明記されている、以下の方針を�
 - **テスト**: `uv run task test` (pytest) 。スナップショット更新は `uv run task update-snapshots` (syrupy) 。`uv.lock` の整合性チェックは CI で `uv lock --check` として実行される
 - **ライセンス情報**: `uv run task update-licenses` で `resources/engine_manifest_assets/dependency_licenses.json` を再生成する。`pip-licenses` は `5.0.0` に厳密固定 (`pyproject.toml` の NOTE 参照、issue #1281 対応のため)
 - **Ruff の pydocstyle 設定**: `convention = "numpy"` 、かつ `D200` / `D202` / `D205` / `D400` / `D403` を無効化している。特に `D400` (末尾ピリオド必須) は日本語の句点「。」に対応していないための無効化であり、日本語 Docstring の文体に合わせた設定になっている
+
+## コミットメッセージの流儀
+
+- 起草前に `git log --no-merges --format=%s -n 30` と対象ファイルの履歴を確認し、このリポジトリで確立された簡潔な表記・粒度へ徹底的に合わせること
+- 履歴に定型がある更新は理由や対象ファイルの詳細を追加せず、既存の定型をそのまま使うこと
+  - `Update: テストのスナップショットを更新`
+  - `Update: 依存関係を更新`
+  - `Update: リリースノートを更新`
+  - `Update: ライセンス情報を更新`
+  - `Update: Style-Bert-VITS2 を更新`
+- フィルタ条件の追加など軽微な変更の要約行では、ログの言語や細かな出力文言といった不要な細部まで詰め込まないこと
+- 修飾先の異なる語を名詞の頭へ直結して不自然な複合語を作らないこと
