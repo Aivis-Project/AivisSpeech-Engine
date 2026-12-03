@@ -45,7 +45,8 @@
         <h1 class="mb-3">AivisSpeech Engine 設定</h1>
   
         <div class="alert alert-warning" role="alert">
-          変更を反映するには音声合成エンジンの再起動が必要です。
+          このページでは設定ファイルの値を変更します。変更を反映するには音声合成エンジンの再起動が必要です。<br />
+          同じ項目を起動引数で指定すると、入力欄の値よりも起動引数の値が優先されます。
         </div>
   
         <div class="mb-3">
@@ -66,9 +67,10 @@
             <p class="mb-1">
               その他のオリジンは Allow Origin オプションで追加できます。
             </p>
-            <p>
+            <p class="mb-1">
               <code>all</code> はすべてを許可します。危険性を理解した上でご利用ください。
             </p>
+            <p>適用中の値：{{appliedCorsPolicyMode}}</p>
           </div>
         </div>
   
@@ -80,7 +82,12 @@
             v-model.trim.lazy="allowOrigin"
           />
           <div class="form-text">
-            許可するオリジンを指定します。スペースで区切ることで複数指定できます。
+            <p class="mb-1">
+              許可するオリジンを指定します。スペースで区切ることで複数指定できます。
+            </p>
+            <p>
+              適用中の値：{{appliedAllowOrigin || "（指定なし）"}}
+            </p>
           </div>
         </div>
   
@@ -267,6 +274,12 @@
   
               // 表示用の情報
               const brandName = ref("AivisSpeech");
+              const appliedCorsPolicyMode = ref(
+                "localapps",
+              );
+              const appliedAllowOrigin = ref(
+                "",
+              );
   
               // Vueの準備が完了したら表示・非表示を切り替える
               onMounted(() => {
@@ -284,6 +297,8 @@
                 toastType,
                 showToastWithMessage,
                 brandName,
+                appliedCorsPolicyMode,
+                appliedAllowOrigin,
               };
             },
           }).mount("#app");
