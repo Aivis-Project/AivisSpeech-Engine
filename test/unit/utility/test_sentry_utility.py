@@ -83,6 +83,21 @@ def _generate_hint(exception: BaseException) -> Hint:
             {},
         ),
         (
+            {
+                "message": (
+                    "Failed to download AIVMX file from "
+                    "https://api.aivis-project.com/v1/aivm-models/"
+                    "a59cb814-0083-4369-8542-f51a29e72af7/download?model_type=AIVMX "
+                    "after 3 attempts."
+                ),
+                **_generate_exception_event(
+                    "ConnectError",
+                    "[Errno 111] Connection refused",
+                ),
+            },
+            {},
+        ),
+        (
             _generate_exception_event(
                 "OSError",
                 "[Errno 48] error while attempting to bind on address "

@@ -133,6 +133,7 @@ _BROKEN_INSTALL_RESOURCE_PATTERNS = (
 
 _EXTERNAL_DOWNLOAD_OR_PROXY_ERROR_PATTERNS = (
     re.compile(r"AIVMX ファイルのダウンロードに失敗しました"),
+    re.compile(r"Failed to download AIVMX file from "),
     re.compile(r"\bConnectTimeout\b[\s\S]*\btimed out\b", re.IGNORECASE),
     re.compile(r"\bReadTimeout\b[\s\S]*timed out", re.IGNORECASE),
     re.compile(r"\bReadError\b[\s\S]*_ssl\.c", re.IGNORECASE),
