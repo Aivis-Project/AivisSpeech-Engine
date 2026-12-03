@@ -199,7 +199,72 @@ def _generate_hint(exception: BaseException) -> Hint:
             {},
         ),
         ({"message": "Model recommended is not installed."}, {}),
+        ({"message": "Model  is not installed."}, {}),
         ({"message": "Speaker morioki-uuid is not installed."}, {}),
+        ({"message": "Speaker  is not installed."}, {}),
+        (
+            _generate_exception_event(
+                "HTTPException",
+                "Streaming synthesis is not supported in AivisSpeech Engine.",
+            ),
+            {},
+        ),
+        (
+            _generate_exception_event(
+                "HTTPException",
+                "Sing frame audio query is not supported in AivisSpeech Engine.",
+            ),
+            {},
+        ),
+        (
+            {
+                "exception": {
+                    "values": [
+                        {
+                            "type": "UnicodeDecodeError",
+                            "value": "'utf-8' codec can't decode byte 0x83 in position 207: invalid start byte",
+                            "stacktrace": {
+                                "frames": [
+                                    {
+                                        "module": "onnxruntime.capi.onnxruntime_inference_collection",
+                                        "filename": "onnxruntime\\capi\\onnxruntime_inference_collection.py",
+                                        "function": "ortvalue_from_numpy",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+            {},
+        ),
+        (
+            {
+                "exception": {
+                    "values": [
+                        {
+                            "type": "UnicodeEncodeError",
+                            "value": "'utf-8' codec can't encode character '\\udc86' in position 61: surrogates not allowed",
+                            "stacktrace": {
+                                "frames": [
+                                    {
+                                        "module": "fastapi.dependencies.utils",
+                                        "filename": "fastapi\\dependencies\\utils.py",
+                                        "function": "request_body_to_args",
+                                    },
+                                    {
+                                        "module": "pydantic.type_adapter",
+                                        "filename": "pydantic\\type_adapter.py",
+                                        "function": "validate_python",
+                                    },
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+            {},
+        ),
         (
             _generate_exception_event(
                 "ValidationError",
@@ -520,6 +585,50 @@ def test_filter_sentry_event_drops_known_unrecoverable_errors(
                 "UnicodeDecodeError",
                 "'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte",
             ),
+            {},
+        ),
+        (
+            {
+                "exception": {
+                    "values": [
+                        {
+                            "type": "UnicodeDecodeError",
+                            "value": "'utf-8' codec can't decode byte 0x83 in position 207: invalid start byte",
+                            "stacktrace": {
+                                "frames": [
+                                    {
+                                        "module": "style_bert_vits2.nlp.japanese.g2p",
+                                        "filename": "style_bert_vits2/nlp/japanese/g2p.py",
+                                        "function": "g2p",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
+            {},
+        ),
+        (
+            {
+                "exception": {
+                    "values": [
+                        {
+                            "type": "UnicodeEncodeError",
+                            "value": "'utf-8' codec can't encode character '\\udc86' in position 61: surrogates not allowed",
+                            "stacktrace": {
+                                "frames": [
+                                    {
+                                        "module": "voicevox_engine.setting.setting_manager",
+                                        "filename": "voicevox_engine/setting/setting_manager.py",
+                                        "function": "save",
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            },
             {},
         ),
         (

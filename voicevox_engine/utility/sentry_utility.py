@@ -64,8 +64,8 @@ _MEMORY_OR_GPU_RESOURCE_PATTERNS = (
 )
 
 _MISSING_AIVM_RESOURCE_PATTERNS = (
-    re.compile(r"Speaker [^\n]+ is not installed\."),
-    re.compile(r"Model [^\n]+ is not installed\."),
+    re.compile(r"Speaker [^\n]* is not installed\."),
+    re.compile(r"Model [^\n]* is not installed\."),
     re.compile(r"Style \d+ is not found\."),
     re.compile(r"話者 [0-9a-fA-F-]{36} はインストールされていません"),
     re.compile(r"音声合成モデル [0-9a-fA-F-]{36} はインストールされていません"),
@@ -85,9 +85,17 @@ _CLIENT_INPUT_OR_REQUEST_ERROR_PATTERNS = (
         r"Model [0-9a-fA-F-]{36} is a default model\. It cannot be uninstalled\."
     ),
     re.compile(r"AivisSpeech Engine must have at least one installed model\."),
-    re.compile(r"Singer info is not supported in AivisSpeech Engine\."),
-    re.compile(r"Singers is not supported in AivisSpeech Engine\."),
+    re.compile(r" is not supported in AivisSpeech Engine\."),
 )
+
+_ONNXRUNTIME_CAPI_FRAME_PATTERN = re.compile(
+    rf"onnxruntime(?:\.capi|{_PATH_SEPARATOR_PATTERN}capi)"
+)
+_REQUEST_VALIDATION_FRAME_PATTERN = re.compile(
+    rf"(?:pydantic(?:\.|{_PATH_SEPARATOR_PATTERN})type_adapter"
+    rf"|fastapi(?:\.|{_PATH_SEPARATOR_PATTERN})dependencies)"
+)
+_SURROGATE_ENCODE_ERROR_PATTERN = re.compile(r"surrogates not allowed")
 
 _LOCAL_MODEL_OR_USER_DATA_ERROR_PATTERNS = (
     re.compile(r"Failed to decode AIVM metadata"),
@@ -175,6 +183,94 @@ def filter_sentry_event(event: Event, hint: Hint) -> Event | None:
         Event | None: 送信するイベント、または送信を止める場合は None
     """
 
+    def is_stacktrace_scoped_drop_error(
+        target_exception_type: str,
+        target_exception_text: str,
+    ) -> bool:
+        """
+        例外メッセージだけでは区別できない既知の環境依存・不正入力エラーをスタックフレーム込みで判定する。
+
+        Args:
+            target_exception_type (str): 例外型名
+            target_exception_text (str): イベント内の文字列を連結したテキスト
+
+        Returns
+        -------
+            bool: スタックフレームを含めて破棄対象と判定できる場合は True
+        """
+
+        def collect_stacktrace_text() -> str:
+            """
+            Sentry イベントとヒントのトレースバックからフレーム位置の文字列を集める。
+
+            Returns
+            -------
+                str: モジュール名・ファイルパス・関数名を改行で連結したテキスト
+            """
+
+            frame_texts: list[str] = []
+
+            # hint["exc_info"] に実トレースバックがある場合は、フレームのファイルパスと関数名を拾う
+            exception_info = _extract_exception_info(hint.get("exc_info"))
+            if exception_info is not None:
+                current_tb = exception_info[2]
+                while current_tb is not None:
+                    code = current_tb.tb_frame.f_code
+                    frame_texts.append(code.co_filename)
+                    frame_texts.append(code.co_name)
+                    current_tb = current_tb.tb_next
+
+            # event["exception"]["values"] 側のスタックフレームからもモジュール名・ファイルパス・関数名を拾う
+            exception = event.get("exception")
+            if isinstance(exception, dict):
+                values = exception.get("values")
+                if isinstance(values, list):
+                    for value in values:
+                        if not isinstance(value, dict):
+                            continue
+                        stacktrace = value.get("stacktrace")
+                        if not isinstance(stacktrace, dict):
+                            continue
+                        frames = stacktrace.get("frames")
+                        if not isinstance(frames, list):
+                            continue
+                        for frame in frames:
+                            if not isinstance(frame, dict):
+                                continue
+                            _append_text(frame_texts, frame.get("module"))
+                            _append_text(frame_texts, frame.get("filename"))
+                            _append_text(frame_texts, frame.get("abs_path"))
+                            _append_text(frame_texts, frame.get("function"))
+
+            return "\n".join(frame_texts)
+
+        if target_exception_type not in {"UnicodeDecodeError", "UnicodeEncodeError"}:
+            return False
+
+        stacktrace_text = collect_stacktrace_text()
+        if stacktrace_text == "":
+            return False
+
+        # Windows の DirectML など ONNX Runtime の C++ 例外が Shift_JIS 等の非 UTF-8 文字列を返すと、
+        # pybind11 側の文字列変換で UnicodeDecodeError になるため、ONNX Runtime C API フレーム経由のみ破棄する
+        if (
+            target_exception_type == "UnicodeDecodeError"
+            and _ONNXRUNTIME_CAPI_FRAME_PATTERN.search(stacktrace_text) is not None
+        ):
+            return True
+
+        # 不正な文字コードのリクエストボディに孤立サロゲートが混入した場合、
+        # FastAPI / Pydantic の入力検証で UnicodeEncodeError になるため、検証フレーム経由のみ破棄する
+        if (
+            target_exception_type == "UnicodeEncodeError"
+            and _SURROGATE_ENCODE_ERROR_PATTERN.search(target_exception_text)
+            is not None
+            and _REQUEST_VALIDATION_FRAME_PATTERN.search(stacktrace_text) is not None
+        ):
+            return True
+
+        return False
+
     exception_type, exception_text = _collect_exception_text(event, hint)
 
     # 音素・g2p・テキスト前処理の不具合は残したいため、例外型だけの広い判定は避ける
@@ -183,6 +279,8 @@ def filter_sentry_event(event: Event, hint: Hint) -> Event | None:
         predicate(exception_type, exception_text) is True
         for predicate in _SENTRY_DROP_PREDICATES
     ):
+        return None
+    if is_stacktrace_scoped_drop_error(exception_type, exception_text) is True:
         return None
 
     return event
