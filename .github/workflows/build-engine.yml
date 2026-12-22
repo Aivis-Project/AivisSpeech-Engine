@@ -66,11 +66,6 @@ jobs:
     permissions:
       contents: write
 
-    env:
-      # GNUコマンド
-      sed: ${{ startsWith(matrix.os, 'macos-') && 'gsed' || 'sed' }}
-      split: ${{ startsWith(matrix.os, 'macos-') && 'gsplit' || 'split' }}
-
     steps:
       - name: <Setup> Declare variables
         id: vars
@@ -78,13 +73,6 @@ jobs:
 
       - name: <Setup> Check out the repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-
-      # NOTE: The default 'sed' and 'split' of macOS is BSD 'sed' and 'split'.
-      #       There is a difference in specification between BSD 'sed' and 'split' and GNU 'sed' and 'split',
-      #       so you need to install GNU 'sed' and 'split'.
-      - name: <Setup> Install dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install gnu-sed coreutils
 
       - name: <Setup> Set up MSVC
         if: runner.os == 'Windows'
@@ -120,7 +108,9 @@ jobs:
           mv -f engine_manifest.json.tmp engine_manifest.json
 
           # Replace version & specify dynamic libraries
-          $sed -i "s/__version__ = \"latest\"/__version__ = \"${{ needs.config.outputs.version_or_latest }}\"/" voicevox_engine/__init__.py
+          # GNU sed と BSD sed では -i の引数の仕様が異なるため、どちらでも動作するようバックアップの拡張子を直後に指定する
+          sed -i.bak "s/__version__ = \"latest\"/__version__ = \"${{ needs.config.outputs.version_or_latest }}\"/" voicevox_engine/__init__.py
+          rm voicevox_engine/__init__.py.bak
 
           uv run pyinstaller --noconfirm run.spec
 
