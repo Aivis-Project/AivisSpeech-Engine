@@ -1,5 +1,6 @@
 """aivishub_client.py のユニットテスト"""
 
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -173,6 +174,7 @@ def test_event_session_skips_shutdown_before_startup_and_serializes_heartbeat(
     """Startup イベントの送信前には Shutdown イベントを送信せず、送信中の Heartbeat イベントが完了してから Shutdown イベントが送信されることを確認する。"""
 
     recorded_events: list[tuple[str, int]] = []
+    heartbeat_started = threading.Event()
 
     def fake_httpx_request(**kwargs: Any) -> httpx.Response:
         """
@@ -187,6 +189,7 @@ def test_event_session_skips_shutdown_before_startup_and_serializes_heartbeat(
         """
         body = kwargs["json"]
         if body["event_type"] == "Heartbeat":
+            heartbeat_started.set()
             # Heartbeat 送信中に Shutdown が呼ばれても順序が逆転しないことを検証するため遅延させる
             time.sleep(0.15)
         recorded_events.append((body["event_type"], body["synthesis_count"]))
@@ -211,8 +214,8 @@ def test_event_session_skips_shutdown_before_startup_and_serializes_heartbeat(
     count = 8
     session.send_startup()
     session.start_heartbeat(lambda: count)
-    # Heartbeat が送信開始して遅延に入るまで少し待つ
-    time.sleep(0.06)
+    # 固定時間の待機では、低速な環境で送信開始前に Shutdown が呼ばれてしまうため、Heartbeat の送信開始を待つ
+    assert heartbeat_started.wait(timeout=10.0) is True
     count = 9
     session.send_shutdown(lambda: count)
 
